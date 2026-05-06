@@ -1,0 +1,423 @@
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes">
+    <title>鋼構數量計算 | 防火被覆統計 | BOX柱扁鐵加勁 (可編修)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css">
+    <script src="https://cdn.jsdelivr.net/npm/react@18.2.0/umd/react.development.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/react-dom@18.2.0/umd/react-dom.development.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@babel/standalone/babel.min.js"></script>
+    <style>
+        .no-spinner::-webkit-outer-spin-button,
+        .no-spinner::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+        .no-spinner { -moz-appearance: textfield; appearance: textfield; }
+        .custom-scrollbar::-webkit-scrollbar { width: 6px; }
+        .custom-scrollbar::-webkit-scrollbar-track { background: #f1f1f1; border-radius: 10px; }
+        .custom-scrollbar::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 10px; }
+        .animate-in { animation: fadeIn 0.2s ease-in-out; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(-4px);} to { opacity: 1; transform: translateY(0);} }
+        @media print {
+            body { background: white; }
+            .no-print, button, .clear-all-btn, .delete-item-btn, .toggle-expand-icon, .add-item-btn, .export-pdf-btn, .csv-btn { display: none !important; }
+            .print-show { display: block; }
+            .shadow-md, .shadow-xl { box-shadow: none; }
+            .border { border: 1px solid #ddd; }
+        }
+    </style>
+</head>
+<body class="antialiased bg-green-50">
+<div id="root"></div>
+<script type="text/babel">
+    const STEEL_DENSITY = 7.85;
+
+    // 防火被覆 (新梁公式: 2H+3B-2*t1)
+    const calcFireArea = (category, h_mm, b_mm, len_mm, t1_mm = 0) => {
+        if (category === '柱') return (2 * (h_mm + b_mm) * len_mm) / 1_000_000;
+        return ((h_mm * 2 + b_mm * 3 - t1_mm * 2) * len_mm) / 1_000_000;
+    };
+
+    // 重量計算 (核心, 支援可編修扁鐵: 數量/寬/厚)
+    const calculateWeightDetails = (data, type) => {
+        let mainWeight = 0;
+        const L_m = (data.length || 0) / 1000;
+        const H_m = (data.h || 0) / 1000;
+        const B_m = (data.w || 0) / 1000;
+        const T1_m = (data.t1 || 0) / 1000;
+        const T2_m = (data.t2 || 0) / 1000;
+        let formulaMain = "";
+
+        if (type === 'RH' && data.rhUnitWeight > 0) {
+            mainWeight = (data.rhUnitWeight * L_m) / 1000;
+            formulaMain = `[RH] ${data.rhUnitWeight} kg/m × ${L_m.toFixed(3)} m /1000 = ${mainWeight.toFixed(3)} t`;
+        } else if (type === 'BOX') {
+            const T = T1_m;
+            const area = (B_m * T * 2) + ((H_m - 2 * T) * T * 2);
+            mainWeight = area * L_m * STEEL_DENSITY;
+            formulaMain = `[BOX] (${B_m.toFixed(3)}×${T.toFixed(3)}×2 + (${H_m.toFixed(3)}-2×${T.toFixed(3)})×${T.toFixed(3)}×2) × ${L_m.toFixed(3)}m × ${STEEL_DENSITY} = ${mainWeight.toFixed(3)} t`;
+        } else {
+            const area = (B_m * T1_m * 2) + ((H_m - 2 * T1_m) * T2_m);
+            mainWeight = area * L_m * STEEL_DENSITY;
+            formulaMain = `[BH] (${B_m.toFixed(3)}×${T1_m.toFixed(3)}×2 + (${H_m.toFixed(3)}-2×${T1_m.toFixed(3)})×${T2_m.toFixed(3)}) × ${L_m.toFixed(3)}m × ${STEEL_DENSITY} = ${mainWeight.toFixed(3)} t`;
+        }
+
+        // 加勁板
+        const stiffenerCount = data.stiffenerCount || 0;
+        const stiffWeight = stiffenerCount * ((data.stiffenerW||0)/1000) * ((data.stiffenerH||0)/1000) * ((data.stiffenerT||0)/1000) * STEEL_DENSITY;
+        // 連接板
+        const connTotal = (data.connectionPlateCountPerFace||0) * (data.connectionPlateFaces||0);
+        const connWeight = connTotal * ((data.connectionPlateW||0)/1000) * ((data.connectionPlateH||0)/1000) * ((data.connectionPlateT||0)/1000) * STEEL_DENSITY;
+        
+        let partsWeight = stiffWeight + connWeight;
+        let flatBarFormula = "";
+        let flatBarWeight = 0;
+        
+        // 扁鐵加勁 (僅BOX柱且有啟用)
+        const flatEnabled = (type === 'BOX') && (data.flatBarEnabled === true);
+        if (flatEnabled && (data.flatBarQty || 0) > 0 && (data.flatBarWidth || 0) > 0 && (data.flatBarThick || 0) > 0) {
+            const t1_mm = data.t1 || 0;
+            const stiffW_mm = data.stiffenerW || 0;
+            const stiffH_mm = data.stiffenerH || 0;
+            const longSide = Math.max(stiffW_mm, stiffH_mm);
+            let flatLen_mm = longSide - 2 * t1_mm;
+            if (flatLen_mm < 0) flatLen_mm = 0;
+            const flatLen_m = flatLen_mm / 1000;
+            const flatW_m = (data.flatBarWidth || 50) / 1000;
+            const flatT_m = (data.flatBarThick || 25) / 1000;
+            const flatQty = data.flatBarQty || 0;
+            flatBarWeight = flatQty * flatLen_m * flatW_m * flatT_m * STEEL_DENSITY;
+            flatBarFormula = `扁鐵加勁: ${flatQty}支 (長=max(${stiffW_mm},${stiffH_mm})-2×${t1_mm}=${flatLen_mm.toFixed(1)}mm) 寬${data.flatBarWidth}×厚${data.flatBarThick} = ${flatBarWeight.toFixed(3)} t`;
+            partsWeight += flatBarWeight;
+        }
+        
+        // 緊固件
+        const studWeight = ((data.studCount||0) * 0.3) / 1000;
+        const boltWeightTotal = ((data.boltTotalCount||0) * (data.boltWeight||0)) / 1000;
+        const fastenersWeight = studWeight + boltWeightTotal;
+        const unitTotal = mainWeight + partsWeight;
+        const totalWithoutFasteners = unitTotal * (data.count || 1);
+        
+        const partsFormulas = [];
+        if (stiffenerCount > 0) partsFormulas.push(`加勁板: ${stiffenerCount}片 (${data.stiffenerW}×${data.stiffenerH}×${data.stiffenerT}) = ${stiffWeight.toFixed(3)} t`);
+        if (connTotal > 0) partsFormulas.push(`連接板: ${connTotal}片 = ${connWeight.toFixed(3)} t`);
+        if (flatEnabled && flatBarWeight > 0) partsFormulas.push(flatBarFormula);
+        
+        const fastFormulas = [];
+        if (data.studCount > 0) fastFormulas.push(`剪力釘: ${data.studCount}支 ×0.3kg = ${studWeight.toFixed(3)} t`);
+        if (data.boltTotalCount > 0) fastFormulas.push(`高強螺栓: ${data.boltTotalCount}支 ×${data.boltWeight}kg = ${boltWeightTotal.toFixed(3)} t`);
+        
+        return {
+            main: mainWeight, partsStiffConn: partsWeight, fasteners: fastenersWeight,
+            unitTotal, total: totalWithoutFasteners, formulaMain,
+            partsStiffConnFormulas: partsFormulas, fastenersFormulas: fastFormulas,
+            flatBarEnabled: flatEnabled, flatBarWeight
+        };
+    };
+
+    const buildItemFromRaw = (raw, sectionType, itemId = null) => {
+        let studCount = 0;
+        if (raw.studSpacing > 0 && raw.studRowsPerFace > 0 && raw.studFaces > 0 && raw.length > 0)
+            studCount = Math.ceil(raw.length / raw.studSpacing) * (raw.studRowsPerFace || 0) * (raw.studFaces || 0);
+        const boltTotalCount = (raw.boltCountPerFace || 0) * (raw.boltFaces || 0);
+        const enrichedData = { ...raw, studCount, boltTotalCount };
+        const category = sectionType === 'BOX' ? '柱' : '梁';
+        const weights = calculateWeightDetails(enrichedData, sectionType);
+        return { ...enrichedData, id: itemId !== null ? itemId : Date.now(), type: sectionType, category, weights };
+    };
+
+    const App = () => {
+        const [items, setItems] = React.useState([]);
+        const [activeTab, setActiveTab] = React.useState('BOX');
+        const [expandedItems, setExpandedItems] = React.useState({});
+        const fileInputRef = React.useRef(null);
+        
+        const [formData, setFormData] = React.useState({
+            name: '', floor: '1F', count: 1, h: 500, w: 500, t1: 25, t2: 25, length: 10000, rhUnitWeight: 0,
+            stiffenerCount: 2, stiffenerW: 450, stiffenerH: 450, stiffenerT: 25,
+            connectionPlateCountPerFace: 1, connectionPlateFaces: 1, connectionPlateW: 200, connectionPlateH: 400, connectionPlateT: 16,
+            studSpacing: 200, studRowsPerFace: 2, studFaces: 4, studCount: 0,
+            boltCountPerFace: 8, boltFaces: 0, boltTotalCount: 0, boltWeight: 0.5,
+            flatBarEnabled: true,      // BOX柱預設開啟
+            flatBarQty: 4,             // 扁鐵數量 (可編修)
+            flatBarWidth: 50,          // 寬度mm
+            flatBarThick: 25           // 厚度mm
+        });
+
+        // 獲取防火面積 (動態)
+        const getFireArea = React.useCallback((item) => {
+            const t1 = item.category === '梁' ? (item.t1 || 0) : 0;
+            return calcFireArea(item.category, item.h, item.w, item.length, t1);
+        }, []);
+
+        // 切換標籤時重置預設 & 扁鐵相關預設
+        React.useEffect(() => {
+            if (activeTab === 'BOX') {
+                setFormData(prev => ({
+                    ...prev, studFaces: 4, connectionPlateFaces: 1, t2: prev.t1,
+                    flatBarEnabled: true, flatBarQty: 4, flatBarWidth: 50, flatBarThick: 25
+                }));
+            } else {
+                setFormData(prev => ({
+                    ...prev, studFaces: 1, connectionPlateFaces: 2,
+                    boltFaces: prev.boltFaces || 2, flatBarEnabled: false
+                }));
+            }
+        }, [activeTab]);
+
+        React.useEffect(() => { if (activeTab === 'BOX') setFormData(prev => ({ ...prev, t2: prev.t1 })); }, [formData.t1, activeTab]);
+        
+        // 自動計算剪力釘數量 & 螺栓
+        React.useEffect(() => {
+            if (formData.studSpacing > 0)
+                setFormData(p => ({ ...p, studCount: Math.ceil(p.length / p.studSpacing) * (p.studRowsPerFace||0) * (p.studFaces||0) }));
+        }, [formData.length, formData.studSpacing, formData.studRowsPerFace, formData.studFaces]);
+        React.useEffect(() => {
+            setFormData(p => ({ ...p, boltTotalCount: (p.boltCountPerFace||0) * (p.boltFaces||0) }));
+        }, [formData.boltCountPerFace, formData.boltFaces]);
+        
+        // 加勁板尺寸自動內縮 (BOX)
+        React.useEffect(() => {
+            if (activeTab === 'BOX') {
+                const innerB = Math.max(0, formData.w - (formData.t1 * 2));
+                const innerH = Math.max(0, formData.h - (formData.t1 * 2));
+                setFormData(p => ({ ...p, stiffenerW: parseFloat(innerB.toFixed(3)), stiffenerH: parseFloat(innerH.toFixed(3)) }));
+            } else {
+                setFormData(p => ({ ...p, stiffenerW: p.w, stiffenerH: p.h }));
+            }
+        }, [formData.w, formData.h, formData.t1, activeTab]);
+        
+        // 扁鐵長度輔助顯示 (即時計算)
+        const flatBarLengthPreview = React.useMemo(() => {
+            if (activeTab !== 'BOX' || !formData.flatBarEnabled) return 0;
+            const longSide = Math.max(formData.stiffenerW, formData.stiffenerH);
+            let len = longSide - 2 * (formData.t1 || 0);
+            return len > 0 ? len : 0;
+        }, [formData.stiffenerW, formData.stiffenerH, formData.t1, activeTab, formData.flatBarEnabled]);
+        
+        const handleChange = (e) => {
+            const { name, value, type, checked } = e.target;
+            if (type === 'checkbox') setFormData(p => ({ ...p, [name]: checked }));
+            else setFormData(p => ({ ...p, [name]: (name === 'name' || name === 'floor') ? value : (value === '' ? '' : parseFloat(value)) }));
+        };
+        
+        const addItem = () => {
+            if (!formData.name.trim()) { alert("請填寫構件編號"); return; }
+            if (activeTab === 'RH' && (formData.rhUnitWeight <= 0)) { alert("RH型鋼需填寫單位重量"); return; }
+            // 當扁鐵啟用但數量/寬/厚無效時提示
+            if (activeTab === 'BOX' && formData.flatBarEnabled && (formData.flatBarQty <= 0 || formData.flatBarWidth <= 0 || formData.flatBarThick <= 0)) {
+                alert("扁鐵加勁已啟用，請填寫有效的數量、寬度、厚度 (正數)");
+                return;
+            }
+            const newItem = buildItemFromRaw({ ...formData }, activeTab, Date.now());
+            setItems([...items, newItem]);
+            setFormData(p => ({ ...p, name: '' }));
+        };
+        
+        const removeItem = (id) => setItems(items.filter(i => i.id !== id));
+        const toggleExpand = (id) => setExpandedItems(p => ({ ...p, [id]: !p[id] }));
+        const handleClearAll = () => { if(items.length && window.confirm("刪除所有構件？")) { setItems([]); setExpandedItems({}); } };
+        
+        // 統計
+        const floorStats = React.useMemo(() => {
+            const map = {};
+            items.forEach(item => {
+                const f = item.floor;
+                if(!map[f]) map[f] = { beam:0, column:0, total:0, studs:0, bolts:0, beamFire:0, columnFire:0, totalFire:0 };
+                const qty = item.count || 1;
+                const fire = getFireArea(item) * qty;
+                if(item.category === '梁') { map[f].beam += item.weights.total; map[f].beamFire += fire; }
+                else { map[f].column += item.weights.total; map[f].columnFire += fire; }
+                map[f].total += item.weights.total;
+                map[f].totalFire += fire;
+                map[f].studs += (item.studCount||0) * qty;
+                map[f].bolts += (item.boltTotalCount||0) * qty;
+            });
+            return Object.entries(map).sort((a,b)=>a[0].localeCompare(b[0]));
+        }, [items, getFireArea]);
+        
+        const totalWeight = items.reduce((s,i)=>s + i.weights.total,0);
+        const totalBeam = items.reduce((s,i)=>i.category==='梁'?s+i.weights.total:s,0);
+        const totalColumn = items.reduce((s,i)=>i.category==='柱'?s+i.weights.total:s,0);
+        const totalStuds = items.reduce((s,i)=>s+(i.studCount||0)*(i.count||1),0);
+        const totalBolts = items.reduce((s,i)=>s+(i.boltTotalCount||0)*(i.count||1),0);
+        const totalFastW = items.reduce((s,i)=> {
+            const qty=i.count||1;
+            return s + ((i.studCount||0)*0.3*qty/1000) + ((i.boltTotalCount||0)*(i.boltWeight||0)*qty/1000);
+        },0);
+        const totalBeamFire = items.reduce((s,i)=> i.category==='梁'? s+getFireArea(i)*(i.count||1):s,0);
+        const totalColumnFire = items.reduce((s,i)=> i.category==='柱'? s+getFireArea(i)*(i.count||1):s,0);
+        const totalFire = totalBeamFire + totalColumnFire;
+        
+        const exportCSV = () => {
+            if(!items.length){ alert("無資料"); return; }
+            const headers = ["編號","樓層","類別","型式","H(mm)","B(mm)","t1(mm)","t2(mm)","長度","RH重(kg/m)","數量",
+                "加勁板數","加勁W","加勁H","加勁T","連接板每面片","連接板面數","連接板W","連接板H","連接板T",
+                "剪力釘面數","每面排數","間距","螺栓面數","單面支數","螺栓單重",
+                "扁鐵啟用","扁鐵數量","扁鐵寬(mm)","扁鐵厚(mm)","扁鐵長度(自動)","單根總重(t)","防火面積(m²)"];
+            const rows = items.map(i => {
+                const fire = getFireArea(i);
+                let flatLen = 0;
+                if(i.type==='BOX' && i.flatBarEnabled && i.stiffenerCount){
+                    const long = Math.max(i.stiffenerW,i.stiffenerH);
+                    flatLen = Math.max(0, long - 2*(i.t1||0));
+                }
+                return [i.name,i.floor,i.category,i.type,i.h,i.w,i.t1,i.t2,i.length,i.rhUnitWeight||0,i.count,
+                    i.stiffenerCount,i.stiffenerW,i.stiffenerH,i.stiffenerT,
+                    i.connectionPlateCountPerFace,i.connectionPlateFaces,i.connectionPlateW,i.connectionPlateH,i.connectionPlateT,
+                    i.studFaces,i.studRowsPerFace,i.studSpacing,i.boltFaces,i.boltCountPerFace,i.boltWeight,
+                    i.flatBarEnabled?"是":"否", i.flatBarQty||0, i.flatBarWidth||0, i.flatBarThick||0, flatLen, i.weights.unitTotal.toFixed(4), fire.toFixed(4)];
+            });
+            const escape = (s) => { if(s===undefined) return ''; const str=String(s); return str.includes(',')?`"${str.replace(/"/g,'""')}"`:str; };
+            const csv = [headers.map(escape).join(',') , ...rows.map(r=>r.map(escape).join(','))].join('\n');
+            const blob = new Blob(["\uFEFF"+csv], {type:"text/csv"});
+            const a = document.createElement('a'); a.href=URL.createObjectURL(blob); a.download="鋼構清單.csv"; a.click(); URL.revokeObjectURL(a.href);
+        };
+        
+        const importCSV = (file) => {
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                const lines = e.target.result.split(/\r?\n/);
+                if(lines.length<2) return alert("CSV格式錯誤");
+                const parseLine = (line) => { let res=[], cur='', inq=0; for(let ch of line){ if(ch==='"') inq=!inq; else if(ch===',' && !inq){ res.push(cur); cur=''; } else cur+=ch; } res.push(cur); return res.map(v=>v.trim()); };
+                const headers = parseLine(lines[0]);
+                const idx = (key) => { const pos = headers.findIndex(h=>h.includes(key)); return pos>=0?pos:null; };
+                const newItems = [];
+                for(let i=1;i<lines.length;i++){
+                    if(!lines[i].trim()) continue;
+                    const cells = parseLine(lines[i]);
+                    const name = cells[idx("編號")] || "";
+                    if(!name) continue;
+                    const floor = cells[idx("樓層")] || "1F";
+                    let type = cells[idx("型式")];
+                    if(type==="BOX" || type==="BH" || type==="RH"){/*ok*/}
+                    else if(cells[idx("類別")]==="柱") type="BOX";
+                    else if(cells[idx("類別")]==="梁") type="BH";
+                    else continue;
+                    const h = parseFloat(cells[idx("H(mm)")])||0;
+                    const w = parseFloat(cells[idx("B(mm)")])||0;
+                    let t1 = parseFloat(cells[idx("t1(mm)")])||0;
+                    let t2 = parseFloat(cells[idx("t2(mm)")])||0;
+                    if(type==="BOX") t2=t1;
+                    const length = parseFloat(cells[idx("長度")])||0;
+                    if(h<=0 || w<=0 || length<=0) continue;
+                    const count = parseInt(cells[idx("數量")])||1;
+                    const rhUnitWeight = parseFloat(cells[idx("RH重(kg/m)")])||0;
+                    if(type==="RH" && rhUnitWeight<=0) continue;
+                    const stiffCount = parseInt(cells[idx("加勁板數")])||0;
+                    const stiffW = parseFloat(cells[idx("加勁W")])||0;
+                    const stiffH = parseFloat(cells[idx("加勁H")])||0;
+                    const stiffT = parseFloat(cells[idx("加勁T")])||0;
+                    const connPerFace = parseInt(cells[idx("連接板每面片")])||0;
+                    const connFaces = parseInt(cells[idx("連接板面數")])|| (type==="BOX"?1:2);
+                    const connW = parseFloat(cells[idx("連接板W")])||0;
+                    const connH = parseFloat(cells[idx("連接板H")])||0;
+                    const connT = parseFloat(cells[idx("連接板T")])||0;
+                    const studFaces = parseInt(cells[idx("剪力釘面數")])|| (type==="BOX"?4:1);
+                    const studRows = parseInt(cells[idx("每面排數")])||0;
+                    const studSpacing = parseFloat(cells[idx("間距")])||0;
+                    const boltFaces = parseInt(cells[idx("螺栓面數")])||0;
+                    const boltPerFace = parseInt(cells[idx("單面支數")])||0;
+                    const boltWeight = parseFloat(cells[idx("螺栓單重")])||0.5;
+                    let flatEnabled = (type==="BOX");
+                    let flatQty = parseInt(cells[idx("扁鐵數量")]) || (type==="BOX"?4:0);
+                    let flatWidth = parseFloat(cells[idx("扁鐵寬(mm)")]) || 50;
+                    let flatThick = parseFloat(cells[idx("扁鐵厚(mm)")]) || 25;
+                    if(type!=="BOX") flatEnabled=false;
+                    const raw = { name, floor, count, h, w, t1, t2, length, rhUnitWeight,
+                        stiffenerCount: stiffCount, stiffenerW: stiffW, stiffenerH: stiffH, stiffenerT: stiffT,
+                        connectionPlateCountPerFace: connPerFace, connectionPlateFaces: connFaces, connectionPlateW: connW, connectionPlateH: connH, connectionPlateT: connT,
+                        studFaces, studRowsPerFace: studRows, studSpacing, boltFaces, boltCountPerFace: boltPerFace, boltWeight,
+                        flatBarEnabled: flatEnabled, flatBarQty: flatQty, flatBarWidth: flatWidth, flatBarThick: flatThick };
+                    const newItem = buildItemFromRaw(raw, type, Date.now()+i);
+                    newItems.push(newItem);
+                }
+                if(newItems.length) { setItems(newItems); setExpandedItems({}); alert(`成功匯入 ${newItems.length} 筆`); }
+                else alert("無有效資料");
+            };
+            reader.readAsText(file,"UTF-8");
+        };
+        const onImport = (e) => { const f = e.target.files[0]; if(f && window.confirm("匯入將覆蓋現有清單")) importCSV(f); e.target.value=null; };
+        
+        const inputClass = "w-full px-4 py-3 border border-slate-200 rounded-xl focus:border-blue-500 focus:ring-2 outline-none text-base font-semibold no-spinner";
+        const labelClass = "block text-xs font-black text-slate-500 uppercase mb-1 tracking-wider";
+        
+        return (
+            <div className="min-h-screen p-4 md:p-8 font-sans">
+                <div className="max-w-7xl mx-auto">
+                    <header className="flex flex-wrap justify-between items-center bg-white p-6 rounded-2xl shadow-md mb-8 gap-4 no-print">
+                        <div><h1 className="text-3xl font-black">鋼構數量計算系統</h1><p className="text-slate-500">梁防火被覆(2H+3B-2t1)*L | BOX扁鐵可編修(長向扣板厚)</p></div>
+                        <div className="flex gap-3">
+                            <button onClick={exportCSV} className="bg-emerald-600 text-white px-5 py-2 rounded-xl"><i className="fas fa-download"></i> 匯出CSV</button>
+                            <label className="bg-amber-600 text-white px-5 py-2 rounded-xl cursor-pointer"><i className="fas fa-upload"></i> 匯入CSV <input type="file" accept=".csv" className="hidden" onChange={onImport} /></label>
+                            <button onClick={()=>window.print()} className="bg-red-600 text-white px-5 py-2 rounded-xl"><i className="fas fa-print"></i> PDF</button>
+                            <div className="bg-slate-900 text-white px-6 py-2 rounded-xl"><p className="text-xs">總重(不含緊固件)</p><p className="text-2xl font-black">{totalWeight.toFixed(3)} t</p></div>
+                        </div>
+                    </header>
+                    <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+                        {/* 左側表單 */}
+                        <div className="lg:col-span-4 space-y-6 no-print">
+                            <div className="bg-white rounded-3xl shadow-xl border sticky top-8">
+                                <div className="flex bg-slate-100 p-2 m-3 rounded-2xl">
+                                    {['BOX','BH','RH'].map(t=> <button key={t} onClick={()=>setActiveTab(t)} className={`flex-1 py-3 font-black rounded-xl ${activeTab===t?'bg-white shadow text-blue-600':'text-slate-500'}`}>{t} {t==='BOX'?'柱':'梁'}</button>)}
+                                </div>
+                                <div className="p-6 space-y-5 max-h-[75vh] overflow-y-auto custom-scrollbar">
+                                    <div className="grid grid-cols-2 gap-3">
+                                        <div><label className={labelClass}>樓層</label><input type="text" name="floor" value={formData.floor} onChange={handleChange} className={inputClass} /></div>
+                                        <div><label className={labelClass}>數量</label><input type="number" name="count" value={formData.count} onChange={handleChange} className={inputClass} /></div>
+                                        <div className="col-span-2"><label className={`${labelClass} text-red-500`}>構件編號</label><input type="text" name="name" value={formData.name} onChange={handleChange} className={inputClass} placeholder="例: C1, G2" /></div>
+                                    </div>
+                                    <div className="border-t pt-4"><h3 className="font-black mb-3">主體尺寸 (mm)</h3><div className="grid grid-cols-2 gap-3">
+                                        <div className="col-span-2"><label className={labelClass}>總長 L</label><input type="number" name="length" value={formData.length} onChange={handleChange} className={inputClass} /></div>
+                                        <div><label className={labelClass}>高 H</label><input type="number" name="h" value={formData.h} onChange={handleChange} className={inputClass} /></div>
+                                        <div><label className={labelClass}>寬 B</label><input type="number" name="w" value={formData.w} onChange={handleChange} className={inputClass} /></div>
+                                        {activeTab==='BOX' ? <div className="col-span-2"><label className={labelClass}>板厚 T</label><input type="number" name="t1" value={formData.t1} onChange={handleChange} className={inputClass} /></div> 
+                                        : <><div><label className={labelClass}>腹板 t1</label><input type="number" name="t1" value={formData.t1} onChange={handleChange} className={inputClass} /></div>
+                                        <div><label className={labelClass}>翼板 t2</label><input type="number" name="t2" value={formData.t2} onChange={handleChange} className={inputClass} /></div></>}
+                                        {activeTab==='RH' && <div className="col-span-2"><label className={labelClass}>單位重量 kg/m</label><input type="number" name="rhUnitWeight" value={formData.rhUnitWeight} onChange={handleChange} className={inputClass} /></div>}
+                                    </div></div>
+                                    <div className="border-t pt-4"><h3 className="font-black mb-3">加勁板 & 連接板</h3>
+                                        <div className="bg-blue-50 p-3 rounded-xl"><p className="text-xs font-black">加勁板</p><div className="grid grid-cols-4 gap-2 mt-1"><div><label className="text-[10px]">數量</label><input type="number" name="stiffenerCount" value={formData.stiffenerCount} onChange={handleChange} className="w-full border rounded p-1 text-center" /></div><div><label className="text-[10px]">W</label><input type="number" name="stiffenerW" value={formData.stiffenerW} onChange={handleChange} className="w-full border rounded p-1" /></div><div><label className="text-[10px]">H</label><input type="number" name="stiffenerH" value={formData.stiffenerH} onChange={handleChange} className="w-full border rounded p-1" /></div><div><label className="text-[10px]">t</label><input type="number" name="stiffenerT" value={formData.stiffenerT} onChange={handleChange} className="w-full border rounded p-1" /></div></div></div>
+                                        <div className="bg-indigo-50 p-3 rounded-xl mt-3"><p className="text-xs font-black">連接板</p><div className="grid grid-cols-5 gap-1"><div><label className="text-[10px]">面數</label><input type="number" name="connectionPlateFaces" value={formData.connectionPlateFaces} onChange={handleChange} className="w-full border rounded p-1" /></div><div><label className="text-[10px]">每面片</label><input type="number" name="connectionPlateCountPerFace" value={formData.connectionPlateCountPerFace} onChange={handleChange} className="w-full border rounded p-1" /></div><div><label className="text-[10px]">W</label><input type="number" name="connectionPlateW" value={formData.connectionPlateW} onChange={handleChange} className="w-full border rounded p-1" /></div><div><label className="text-[10px]">H</label><input type="number" name="connectionPlateH" value={formData.connectionPlateH} onChange={handleChange} className="w-full border rounded p-1" /></div><div><label className="text-[10px]">t</label><input type="number" name="connectionPlateT" value={formData.connectionPlateT} onChange={handleChange} className="w-full border rounded p-1" /></div></div></div>
+                                    </div>
+                                    {/* 扁鐵加勁區塊: BOX柱專用 且 可編修 */}
+                                    {activeTab === 'BOX' && (
+                                        <div className="border-t pt-4">
+                                            <div className="flex items-center gap-3 mb-2"><input type="checkbox" name="flatBarEnabled" checked={formData.flatBarEnabled} onChange={handleChange} className="w-5 h-5" /><label className="font-black text-emerald-700">🔩 扁鐵加勁 (長向扣板厚)</label></div>
+                                            {formData.flatBarEnabled && (
+                                                <div className="bg-amber-50 p-4 rounded-xl space-y-3">
+                                                    <div className="grid grid-cols-3 gap-3">
+                                                        <div><label className="text-[10px] font-black">數量 (支)</label><input type="number" name="flatBarQty" value={formData.flatBarQty} onChange={handleChange} className="w-full border rounded p-2 text-center" step="1" min="0" /></div>
+                                                        <div><label className="text-[10px] font-black">寬度 (mm)</label><input type="number" name="flatBarWidth" value={formData.flatBarWidth} onChange={handleChange} className="w-full border rounded p-2 text-center" step="1" min="1" /></div>
+                                                        <div><label className="text-[10px] font-black">厚度 (mm)</label><input type="number" name="flatBarThick" value={formData.flatBarThick} onChange={handleChange} className="w-full border rounded p-2 text-center" step="1" min="1" /></div>
+                                                    </div>
+                                                    <div className="text-xs bg-white p-2 rounded text-slate-600"><i className="fas fa-ruler-combined"></i> 自動長度 = max(加勁板W,H) - 2×板厚T = {flatBarLengthPreview.toFixed(1)} mm</div>
+                                                    <p className="text-[10px] text-slate-500">※ 扁鐵數量可獨立調整，不強制等同加勁板片數</p>
+                                                </div>
+                                            )}
+                                        </div>
+                                    )}
+                                    <div className="border-t pt-4"><h3 className="font-black mb-2">剪力釘 / 螺栓</h3>
+                                        <div className="grid grid-cols-3 gap-2"><div><label className="text-[10px]">釘面數</label><input type="number" name="studFaces" value={formData.studFaces} onChange={handleChange} className="border rounded p-1 w-full" /></div><div><label className="text-[10px]">每面排數</label><input type="number" name="studRowsPerFace" value={formData.studRowsPerFace} onChange={handleChange} className="border rounded p-1 w-full" /></div><div><label className="text-[10px]">間距</label><input type="number" name="studSpacing" value={formData.studSpacing} onChange={handleChange} className="border rounded p-1 w-full" /></div></div>
+                                        <div className="grid grid-cols-3 gap-2 mt-2"><div><label className="text-[10px]">螺栓面數</label><input type="number" name="boltFaces" value={formData.boltFaces} onChange={handleChange} className="border rounded p-1 w-full" /></div><div><label className="text-[10px]">單面支數</label><input type="number" name="boltCountPerFace" value={formData.boltCountPerFace} onChange={handleChange} className="border rounded p-1 w-full" /></div><div><label className="text-[10px]">單重(kg)</label><input type="number" name="boltWeight" value={formData.boltWeight} onChange={handleChange} className="border rounded p-1 w-full" step="0.1" /></div></div>
+                                    </div>
+                                    <button onClick={addItem} disabled={!formData.name} className={`w-full py-4 rounded-xl font-black text-white ${!formData.name?'bg-slate-300':'bg-blue-600 hover:bg-blue-700'}`}><i className="fas fa-plus"></i> 新增構件</button>
+                                </div>
+                            </div>
+                        </div>
+                        {/* 右側報表 */}
+                        <div className="lg:col-span-8 space-y-6 print-show">
+                            <div className="bg-white rounded-2xl shadow p-5 flex flex-wrap justify-between"><div><p className="text-xs">梁總重</p><p className="text-2xl font-black">{totalBeam.toFixed(3)} t</p></div><div><p className="text-xs">柱總重</p><p className="text-2xl font-black">{totalColumn.toFixed(3)} t</p></div><div><p className="text-xs">總重(不含緊固件)</p><p className="text-2xl font-black text-blue-700">{totalWeight.toFixed(3)} t</p></div></div>
+                            <div className="bg-white rounded-2xl shadow p-5 flex flex-wrap gap-5"><div><i className="fas fa-bolt text-emerald-600"></i> 剪力釘 {totalStuds.toLocaleString()} 支</div><div><i className="fas fa-microchip"></i> 螺栓 {totalBolts.toLocaleString()} 支</div><div><i className="fas fa-weight-hanging"></i> 緊固件總重 {totalFastW.toFixed(3)} t</div></div>
+                            <div className="bg-white rounded-2xl shadow p-5 flex flex-wrap gap-5"><div><span className="text-orange-600">梁防火被覆</span> {totalBeamFire.toFixed(2)} m²</div><div><span className="text-amber-600">柱防火被覆</span> {totalColumnFire.toFixed(2)} m²</div><div><span className="text-red-600">合計</span> {totalFire.toFixed(2)} m²</div></div>
+                            <div className="bg-white rounded-2xl shadow overflow-hidden"><div className="p-5 bg-slate-50 font-black">樓層統計</div><div className="p-5 overflow-x-auto"><table className="w-full text-sm"><thead><tr className="bg-gray-100"><th>樓層</th><th>梁重(t)</th><th>柱重(t)</th><th>合計(t)</th><th>剪力釘(支)</th><th>螺栓(支)</th><th>梁防火</th><th>柱防火</th><th>小計(m²)</th></tr></thead><tbody>{floorStats.map(([f,d])=><tr key={f} className="border-b"><td className="py-2 font-bold">{f}</td><td>{d.beam.toFixed(3)}</td><td>{d.column.toFixed(3)}</td><td className="font-black">{d.total.toFixed(3)}</td><td className="text-center">{d.studs.toLocaleString()}</td><td className="text-center">{d.bolts.toLocaleString()}</td><td>{d.beamFire.toFixed(2)}</td><td>{d.columnFire.toFixed(2)}</td><td className="font-bold">{d.totalFire.toFixed(2)}</td></tr>)}</tbody></table></div></div>
+                            <div className="bg-white rounded-2xl shadow overflow-hidden"><div className="p-5 flex justify-between items-center"><h2 className="text-xl font-black">構件清單</h2><div><span className="bg-slate-100 px-3 py-1 rounded-full">{items.length}筆</span><button onClick={handleClearAll} className="ml-3 bg-rose-600 text-white px-4 py-2 rounded-xl"><i className="fas fa-trash-alt"></i> 全部刪除</button></div></div><div className="p-5 space-y-4 max-h-[700px] overflow-y-auto custom-scrollbar">{items.length===0?<div className="text-center py-16 text-slate-400">無構件</div>:items.map(item=>{const fire=getFireArea(item); return (<div key={item.id} className="border rounded-2xl p-5 relative cursor-pointer" onClick={()=>toggleExpand(item.id)}><div className={`absolute left-0 top-0 w-1.5 h-full rounded-l-2xl ${item.category==='柱'?'bg-indigo-500':'bg-emerald-500'}`}></div><button onClick={(e)=>{e.stopPropagation();removeItem(item.id)}} className="absolute top-5 right-5 text-slate-300 hover:text-red-500"><i className="fas fa-trash-alt"></i></button><div><span className="bg-slate-800 text-white px-2 py-0.5 text-xs rounded">{item.floor}</span><h3 className="text-2xl font-black mt-1">{item.name} × {item.count}</h3><div className="text-sm">{item.type} H{item.h} B{item.w} {item.type==='BOX'?`T=${item.t1}`:`t1=${item.t1} t2=${item.t2}`} L={item.length}mm {item.flatBarEnabled && item.type==='BOX' && <span className="ml-2 bg-amber-100 px-2 rounded-full text-xs">扁鐵{item.flatBarQty}支</span>}</div><div className="grid grid-cols-4 gap-3 mt-3"><div><p className="text-xs">主體重</p><p className="font-black">{item.weights.main.toFixed(3)} t</p></div><div><p className="text-xs">零件(含扁鐵)</p><p className="font-black text-indigo-600">{item.weights.partsStiffConn.toFixed(3)} t</p></div><div><p className="text-xs">緊固件</p><p className="font-black">{item.weights.fasteners.toFixed(3)} t</p></div><div className="text-right"><p className="text-xs">總重(不含緊固)</p><p className="text-xl font-black text-blue-600">{item.weights.total.toFixed(3)} t</p></div></div>{expandedItems[item.id] && (<div className="mt-4 p-3 bg-blue-50 rounded-xl text-xs space-y-1"><p>{item.weights.formulaMain}</p>{item.weights.partsStiffConnFormulas.map((f,i)=><p key={i}>🔩 {f}</p>)}<p>🔥 防火被覆 = {item.category==='柱'?`2×(${item.h}+${item.w})×${item.length}/1e6`:`(2×${item.h}+3×${item.w}-2×${item.t1})×${item.length}/1e6`} = {fire.toFixed(2)} m²/根</p></div>)}</div></div>)})}</div></div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+        );
+    };
+    ReactDOM.createRoot(document.getElementById('root')).render(<App />);
+</script>
+</body>
+</html>
